@@ -1,0 +1,10 @@
+{
+  "name": "Remix Repère — Localisation \u0026 Itinéraires",
+  "description": "Application de géolocalisation GPS en direct, exploration de lieux à proximité, inspection de coordonnées et calcul d\u0027itinéraires.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,160 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global hardened helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidCategory(category) {
+      return category is string && category in ['accident', 'roadworks', 'traffic', 'hazard'];
+    }
+
+    function isValidRoadAlertShape(data) {
+      return data.keys().hasAll([
+          'authorId',
+          'category',
+          'description',
+          'lat',
+          'lng',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'authorId',
+          'category',
+          'description',
+          'lat',
+          'lng',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.authorId is string
+        && data.authorId.size() >= 1
+        && data.authorId.size() <= 128
+        && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidCategory(data.category)
+        && data.description is string
+        && data.description.size() >= 3
+        && data.description.size() <= 240
+        && (data.lat is int || data.lat is float)
+        && data.lat >= -90
+        && data.lat <= 90
+        && (data.lng is int || data.lng is float)
+        && data.lng >= -180
+        && data.lng <= 180
+        && data.status is string
+        && data.status in ['active', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConfirmationShape(data) {
+      return data.keys().hasAll(['authorId', 'createdAt'])
+        && data.keys().hasOnly(['authorId', 'createdAt'])
+        && data.authorId is string
+        && data.authorId.size() >= 1
+        && data.authorId.size() <= 128
+        && data.authorId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.createdAt is timestamp;
+    }
+
+    match /road_alerts/{alertId} {
+      allow list: if isVerifiedUser()
+        && existing().status == 'active'
+        && existing().category in ['accident', 'roadworks', 'traffic', 'hazard'];
+
+      allow get: if isVerifiedUser()
+        && isValidId(alertId)
+        && (existing().status == 'active' || existing().authorId == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && isValidRoadAlertShape(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(alertId)
+        && isValidRoadAlertShape(incoming())
+        && existing().authorId == request.auth.uid
+        && existing().status == 'active'
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().status == 'resolved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'description', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(alertId)
+        && existing().authorId == request.auth.uid;
+
+      match /confirmations/{userId} {
+        allow list: if isVerifiedUser()
+          && isValidId(alertId)
+          && existing().authorId is string
+          && exists(/databases/$(database)/documents/road_alerts/$(alertId))
+          && get(/databases/$(database)/documents/road_alerts/$(alertId)).data.status == 'active';
+
+        allow get: if isVerifiedUser()
+          && isValidId(alertId)
+          && isValidId(userId)
+          && existing().authorId == request.auth.uid
+          && exists(/databases/$(database)/documents/road_alerts/$(alertId));
+
+        allow create: if isVerifiedUser()
+          && isValidId(alertId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && isValidConfirmationShape(incoming())
+          && incoming().authorId == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/road_alerts/$(alertId))
+          && get(/databases/$(database)/documents/road_alerts/$(alertId)).data.status == 'active';
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(alertId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && existing().authorId == request.auth.uid
+          && exists(/databases/$(database)/documents/road_alerts/$(alertId));
+      }
+    }
+  }
+}

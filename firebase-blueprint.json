@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "RoadAlert": {
+      "title": "RoadAlert",
+      "description": "Signalement communautaire d'un incident routier géolocalisé (accident, travaux, ralentissement ou danger).",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth du créateur du signalement.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "description": "Catégorie d'incident routier.",
+          "enum": ["accident", "roadworks", "traffic", "hazard"]
+        },
+        "description": {
+          "type": "string",
+          "description": "Description courte de la situation routière.",
+          "minLength": 3,
+          "maxLength": 240
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude WGS84 comprise entre -90 et 90."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude WGS84 comprise entre -180 et 180."
+        },
+        "status": {
+          "type": "string",
+          "description": "Statut du signalement.",
+          "enum": ["active", "resolved"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur lors de la création."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur lors de la dernière mise à jour."
+        }
+      },
+      "required": [
+        "authorId",
+        "category",
+        "description",
+        "lat",
+        "lng",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AlertConfirmation": {
+      "title": "AlertConfirmation",
+      "description": "Confirmation par un utilisateur authentifié qu'un incident routier actif est toujours présent.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "description": "Identifiant Firebase Auth de l'utilisateur confirmant le signalement.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Horodatage serveur de la confirmation."
+        }
+      },
+      "required": ["authorId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/road_alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/RoadAlert" },
+      "description": "Signalements d'incidents routiers communautaires."
+    },
+    "/road_alerts/{alertId}/confirmations/{userId}": {
+      "schema": { "$ref": "#/entities/AlertConfirmation" },
+      "description": "Confirmations individuelles rattachées à un signalement routier actif."
+    }
+  }
+}
