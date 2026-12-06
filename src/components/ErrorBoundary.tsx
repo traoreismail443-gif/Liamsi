@@ -35,17 +35,17 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex h-screen w-full items-center justify-center bg-white p-6 text-center text-slate-900">
-          <div className="max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="flex h-screen w-full items-center justify-center bg-white p-6 text-center text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+          <div className="max-w-md space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <AlertTriangle
-              className="mx-auto h-8 w-8 text-amber-600"
+              className="mx-auto h-8 w-8 text-amber-600 dark:text-amber-400"
               aria-hidden="true"
             />
             <div className="space-y-1.5">
-              <h1 className="text-base font-semibold text-slate-900">
+              <h1 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 Incident technique détecté
               </h1>
-              <p className="text-xs leading-relaxed text-slate-600">
+              <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                 {this.state.message}
               </p>
             </div>

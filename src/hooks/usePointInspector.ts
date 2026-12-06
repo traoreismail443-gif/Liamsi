@@ -39,6 +39,7 @@ function summarizeParking(
 
 export function usePointInspector() {
   const placesLib = useMapsLibrary('places');
+  const geocodingLib = useMapsLibrary('geocoding');
 
   const [selectedPlace, setSelectedPlace] = useState<PlaceSummary | null>(null);
   const [isLoadingDetails, setIsLoadingDetails] = useState(false);
@@ -286,6 +287,29 @@ export function usePointInspector() {
 
       if (seq !== inspectSeqRef.current) return;
 
+      if (matches.length === 0 && !presetLabel && geocodingLib) {
+        try {
+          const geocoder = new geocodingLib.Geocoder();
+          const geocodeRes = await geocoder.geocode({ location: coords });
+          if (seq !== inspectSeqRef.current) return;
+          const first = geocodeRes.results?.[0];
+          if (first?.formatted_address) {
+            const cleanAddr = first.formatted_address
+              .replace(/,\s*France$/i, '')
+              .trim();
+            const firstPart = cleanAddr.split(',')[0]?.trim();
+            if (firstPart) {
+              resolvedTitle = firstPart;
+            }
+            resolvedAddress = cleanAddr;
+          }
+        } catch {
+          // Silently keep coordinate fallback if Geocoding API is unavailable
+        }
+      }
+
+      if (seq !== inspectSeqRef.current) return;
+
       setInspectedPoint({
         coords,
         title: resolvedTitle,
@@ -295,7 +319,7 @@ export function usePointInspector() {
         isLoading: false,
       });
     },
-    [placesLib]
+    [geocodingLib, placesLib]
   );
 
   const clearSelection = useCallback(() => {

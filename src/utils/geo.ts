@@ -131,6 +131,110 @@ export function formatEtaFromMillis(durationMillis: number): string {
   });
 }
 
+export function formatTimeHm(value: Date | number | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString('fr-FR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function formatLocalDateTimeInput(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
+    date.getDate()
+  )}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function parseLocalDateTimeInput(value: string): Date | null {
+  if (!value || typeof value !== 'string') return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function describeGpsAccuracyFr(meters: number): {
+  label: string;
+  tone: 'high' | 'medium' | 'low';
+} {
+  if (!Number.isFinite(meters) || meters <= 0) {
+    return { label: 'Inconnue', tone: 'low' };
+  }
+  if (meters <= 25) {
+    return { label: 'Excellente', tone: 'high' };
+  }
+  if (meters <= 80) {
+    return { label: 'Bonne', tone: 'medium' };
+  }
+  return { label: 'Approximative', tone: 'low' };
+}
+
+export function formatTransitVehicleLabelFr(
+  vehicleType?: string | null,
+  vehicleName?: string | null
+): string {
+  switch (vehicleType) {
+    case 'SUBWAY':
+      return 'Métro';
+    case 'BUS':
+    case 'INTERCITY_BUS':
+    case 'TROLLEYBUS':
+      return 'Bus';
+    case 'TRAM':
+    case 'LIGHT_RAIL':
+      return 'Tramway';
+    case 'COMMUTER_TRAIN':
+      return 'Train / RER';
+    case 'HIGH_SPEED_TRAIN':
+      return 'TGV / Train';
+    case 'HEAVY_RAIL':
+    case 'RAIL':
+    case 'LONG_DISTANCE_TRAIN':
+      return 'Train';
+    case 'FERRY':
+      return 'Ferry';
+    case 'FUNICULAR':
+      return 'Funiculaire';
+    case 'CABLE_CAR':
+    case 'GONDOLA_LIFT':
+      return 'Téléphérique';
+    case 'MONORAIL':
+      return 'Monorail';
+    default:
+      return vehicleName?.trim() || 'Transport';
+  }
+}
+
+export function normalizeHexColor(
+  raw: string | null | undefined,
+  fallback: string
+): string {
+  if (!raw || typeof raw !== 'string') return fallback;
+  const cleaned = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(cleaned)) return cleaned;
+  if (/^[0-9a-fA-F]{6}$/.test(cleaned)) return `#${cleaned}`;
+  if (/^#[0-9a-fA-F]{3}$/.test(cleaned)) return cleaned;
+  return fallback;
+}
+
+export function getContrastTextColor(hexBg: string): string {
+  const normalized = hexBg.replace('#', '');
+  const full =
+    normalized.length === 3
+      ? normalized
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : normalized;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return '#ffffff';
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.62 ? '#0f172a' : '#ffffff';
+}
+
 export function computeBearingDeg(a: LatLngPoint, b: LatLngPoint): number {
   const phi1 = (a.lat * Math.PI) / 180;
   const phi2 = (b.lat * Math.PI) / 180;

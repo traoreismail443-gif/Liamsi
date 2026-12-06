@@ -169,11 +169,11 @@ export function SearchBox({
           aria-label={placeholder}
           aria-expanded={isOpen && suggestions.length > 0}
           aria-autocomplete="list"
-          className="h-11 w-full rounded-lg border border-slate-200 bg-white pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15"
+          className="h-11 w-full rounded-lg border border-slate-200 bg-white pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/15 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:placeholder:text-slate-500"
         />
         {(isLoading || isFetchingPlace) && (
           <Loader2
-            className="absolute right-3.5 h-4 w-4 animate-spin text-blue-600"
+            className="absolute right-3.5 h-4 w-4 animate-spin text-blue-600 dark:text-blue-400"
             aria-label="Recherche en cours"
           />
         )}
@@ -186,7 +186,7 @@ export function SearchBox({
               setIsOpen(false);
             }}
             aria-label="Effacer la recherche"
-            className="absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            className="absolute right-2 flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:hover:bg-slate-700 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" />
           </button>
@@ -196,13 +196,13 @@ export function SearchBox({
       {isOpen && error && (
         <div
           role="alert"
-          className="absolute left-0 right-0 top-full z-30 mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800 shadow-sm"
+          className="absolute left-0 right-0 top-full z-30 mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800 shadow-sm dark:border-red-900/60 dark:bg-red-950/90 dark:text-red-200"
         >
           <span>La recherche n’a pas abouti.</span>
           <button
             type="button"
             onClick={retry}
-            className="shrink-0 font-semibold text-red-900 underline hover:text-red-700"
+            className="shrink-0 font-semibold text-red-900 underline hover:text-red-700 dark:text-red-100"
           >
             Réessayer
           </button>
@@ -212,7 +212,7 @@ export function SearchBox({
       {isOpen && !error && suggestions.length > 0 && (
         <ul
           role="listbox"
-          className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+          className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-72 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
         >
           {suggestions.map((suggestion, index) => {
             const pred = suggestion.placePrediction;
@@ -229,7 +229,9 @@ export function SearchBox({
                   aria-selected={isSelected}
                   onClick={() => void handleSelectSuggestion(suggestion)}
                   className={`flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors ${
-                    isSelected ? 'bg-blue-50' : 'hover:bg-slate-50'
+                    isSelected
+                      ? 'bg-blue-50 dark:bg-blue-950/60'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800'
                   }`}
                 >
                   <MapPin
@@ -237,11 +239,11 @@ export function SearchBox({
                     aria-hidden="true"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium text-slate-900">
+                    <div className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                       {mainText}
                     </div>
                     {secondaryText && (
-                      <div className="truncate text-xs text-slate-500">
+                      <div className="truncate text-xs text-slate-500 dark:text-slate-400">
                         {secondaryText}
                       </div>
                     )}

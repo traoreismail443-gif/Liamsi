@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useTheme } from '../context/ThemeContext';
 import { useRouteCalculator } from '../hooks/useRouteCalculator';
 import type {
   LatLngPoint,
@@ -35,6 +36,7 @@ export function RouteLayer({
   recenterSignal,
   onStateChange,
 }: RouteLayerProps) {
+  const { isDark } = useTheme();
   const { summary, isLoading, error, retry, recenter } = useRouteCalculator(
     origin,
     destination,
@@ -42,7 +44,8 @@ export function RouteLayer({
     options,
     selectedIndex,
     onSelectRouteIndex,
-    enabled
+    enabled,
+    isDark
   );
 
   useEffect(() => {

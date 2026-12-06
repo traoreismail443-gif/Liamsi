@@ -128,13 +128,32 @@ export function useGeolocation() {
           resolve(data);
         },
         (err) => {
-          handleError(err);
-          resolve(null);
+          if (err.code === err.PERMISSION_DENIED) {
+            handleError(err);
+            resolve(null);
+            return;
+          }
+          // Fallback to network/Wi-Fi accuracy if high-accuracy GPS times out indoors
+          navigator.geolocation.getCurrentPosition(
+            (fallbackPos) => {
+              const data = handleSuccess(fallbackPos, isWatching);
+              resolve(data);
+            },
+            (fallbackErr) => {
+              handleError(fallbackErr);
+              resolve(null);
+            },
+            {
+              enableHighAccuracy: false,
+              timeout: 10000,
+              maximumAge: 30000,
+            }
+          );
         },
         {
           enableHighAccuracy: true,
-          timeout: 12000,
-          maximumAge: 8000,
+          timeout: 8000,
+          maximumAge: 5000,
         }
       );
     });

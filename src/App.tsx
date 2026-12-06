@@ -5,8 +5,11 @@ import {
   ChevronUp,
   Compass,
   LocateFixed,
+  Moon,
+  Sun,
 } from 'lucide-react';
 import { AlertsPanel } from './components/AlertsPanel';
+import { CameraTheaterModal } from './components/CameraStreamViewer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExplorerPanel } from './components/ExplorerPanel';
 import { Map3DCanvas } from './components/Map3DCanvas';
@@ -17,21 +20,32 @@ import { RadarPanel } from './components/RadarPanel';
 import { RouteLayer } from './components/RouteLayer';
 import { RoutePanel } from './components/RoutePanel';
 import { SavedPanel } from './components/SavedPanel';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { haversineDistanceMeters } from './utils/geo';
 import { useAuth } from './hooks/useAuth';
+import { useFlightDetails } from './hooks/useFlightDetails';
 import { useGeolocation } from './hooks/useGeolocation';
-import { type CameraRegionPreset, useLiveRadar } from './hooks/useLiveRadar';
+import {
+  type CameraRegionPreset,
+  useAnimatedRadarVehicles,
+  useLiveRadar,
+} from './hooks/useLiveRadar';
 import { useNearbySearch } from './hooks/useNearbySearch';
 import { usePointInspector } from './hooks/usePointInspector';
+import { useReverseGeocode } from './hooks/useReverseGeocode';
 import { useRoadAlerts } from './hooks/useRoadAlerts';
+import { useRouteModeComparison } from './hooks/useRouteModeComparison';
 import { useSavedLocations } from './hooks/useSavedLocations';
 import type {
   ActiveTab,
   FlightRadarItem,
+  FlightRouteDetails,
   LatLngPoint,
   MapLayerType,
   NearbyCategoryId,
   PlaceSummary,
   RadarMode,
+  RadarRadiusOption,
   RoadAlertItem,
   RoadCameraItem,
   RouteEndpoint,
@@ -54,21 +68,30 @@ const NAV_TABS: Array<{ id: ActiveTab; label: string }> = [
 ];
 
 function LocationWorkspace() {
+  const { isDark, toggleTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<ActiveTab>('explorer');
   const [explorerSubTab, setExplorerSubTab] = useState<'explore' | 'saved'>(
     'explore'
   );
   const [mobileSheetOpen, setMobileSheetOpen] = useState<boolean>(true);
   const [mapLayer, setMapLayer] = useState<MapLayerType>('roadmap');
-  const [isDarkMap, setIsDarkMap] = useState<boolean>(false);
   const [showTraffic, setShowTraffic] = useState<boolean>(false);
-  const [radarOverlayOn, setRadarOverlayOn] = useState<boolean>(false);
+  const [transitOverlayOn, setTransitOverlayOn] = useState<boolean>(false);
+  const [radarOverlayOn, setRadarOverlayOn] = useState<boolean>(true);
   const [radarMode, setRadarMode] = useState<RadarMode>('all');
-  const [radarRadiusKm, setRadarRadiusKm] = useState<number>(120);
+  const [radarRadiusKm, setRadarRadiusKm] = useState<RadarRadiusOption>('auto');
   const [selectedVehicleKey, setSelectedVehicleKey] = useState<string | null>(
     null
   );
+  const [followingVehicleKey, setFollowingVehicleKey] = useState<string | null>(
+    null
+  );
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
+  const [theaterCamera, setTheaterCamera] = useState<RoadCameraItem | null>(null);
+  const [mapViewport, setMapViewport] = useState<{
+    center: LatLngPoint;
+    radiusKm: number;
+  } | null>(null);
 
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
   const cameraNonceRef = useRef(0);
@@ -102,12 +125,15 @@ function LocationWorkspace() {
     toggleWatch,
   } = useGeolocation();
 
+  const { address: userAddress, isResolving: isResolvingUserAddress } =
+    useReverseGeocode(geoLocation?.coords ?? null);
+
   // Auto-pan camera smoothly during continuous GPS tracking when followUser is active
   useEffect(() => {
-    if (isWatching && followUser && geoLocation) {
+    if (isWatching && followUser && geoLocation && !followingVehicleKey) {
       moveCamera(geoLocation.coords);
     }
-  }, [isWatching, followUser, geoLocation, moveCamera]);
+  }, [isWatching, followUser, geoLocation, followingVehicleKey, moveCamera]);
 
   // Auto-locate on mount only if permission was already granted
   useEffect(() => {
@@ -118,7 +144,7 @@ function LocationWorkspace() {
           if (res.state === 'granted') {
             void locateOnce().then((data) => {
               if (data) {
-                moveCamera(data.coords, 15);
+                moveCamera(data.coords, 14);
               }
             });
           }
@@ -130,6 +156,7 @@ function LocationWorkspace() {
   }, [locateOnce, moveCamera]);
 
   const handleLocateButton = useCallback(async () => {
+    setFollowingVehicleKey(null);
     if (isWatching && geoLocation) {
       setFollowUser(true);
       moveCamera(geoLocation.coords, 16);
@@ -216,30 +243,107 @@ function LocationWorkspace() {
     activeTab === 'nearby'
   );
 
-  // Live Flight, Train & Road Camera Radar
+  // Live Flight, Train & Road Camera Radar across the entire map viewport
   const radarEnabled = activeTab === 'radar' || radarOverlayOn;
+  const effectiveRadarCenter = useMemo(() => {
+    if (radarRadiusKm === 'auto' && mapViewport) {
+      return mapViewport.center;
+    }
+    return activeReferencePoint;
+  }, [activeReferencePoint, mapViewport, radarRadiusKm]);
+
+  const effectiveRadarRadiusKm = useMemo(() => {
+    if (radarRadiusKm === 'auto') {
+      return mapViewport?.radiusKm ?? 180;
+    }
+    return radarRadiusKm;
+  }, [mapViewport, radarRadiusKm]);
+
   const {
     flights: radarFlights,
     trains: radarTrains,
     cameras: radarCameras,
+    transportCameras,
     cameraRegions,
+    flightTrails,
     isLoading: isLoadingRadar,
     error: radarError,
     lastUpdatedAt: radarUpdatedAt,
     refresh: refreshRadar,
   } = useLiveRadar(
-    activeReferencePoint,
-    radarRadiusKm,
+    effectiveRadarCenter,
+    effectiveRadarRadiusKm,
     radarMode,
     radarEnabled
   );
 
+  const allTransportCameras = useMemo(() => {
+    const byId = new Map<string, RoadCameraItem>();
+    for (const c of transportCameras) byId.set(c.id, c);
+    for (const c of radarCameras) {
+      if (c.cameraType === 'airport' || c.cameraType === 'train') {
+        if (!byId.has(c.id)) byId.set(c.id, c);
+      }
+    }
+    return Array.from(byId.values());
+  }, [radarCameras, transportCameras]);
+
+  const { animatedFlights, animatedTrains } = useAnimatedRadarVehicles(
+    radarFlights,
+    radarTrains,
+    radarEnabled
+  );
+
   const visibleRadarFlights =
-    radarMode === 'all' || radarMode === 'flights' ? radarFlights : [];
+    radarMode === 'all' || radarMode === 'flights' ? animatedFlights : [];
   const visibleRadarTrains =
-    radarMode === 'all' || radarMode === 'trains' ? radarTrains : [];
+    radarMode === 'all' || radarMode === 'trains' ? animatedTrains : [];
   const visibleRadarCameras =
     radarMode === 'all' || radarMode === 'cameras' ? radarCameras : [];
+
+  const activeRadarVehicleKey = followingVehicleKey ?? selectedVehicleKey;
+  const activeSelectedFlight = useMemo(() => {
+    if (!radarEnabled || !activeRadarVehicleKey?.startsWith('flight:')) {
+      return null;
+    }
+    const id = activeRadarVehicleKey.slice('flight:'.length);
+    return animatedFlights.find((f) => f.id === id) ?? null;
+  }, [activeRadarVehicleKey, animatedFlights, radarEnabled]);
+
+  const {
+    details: selectedFlightDetails,
+    isLoading: isLoadingFlightDetails,
+  } = useFlightDetails(activeSelectedFlight);
+
+  // Smooth 2D live camera follow when tracking a flight or train
+  const lastFollowPanAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (!followingVehicleKey || viewMode !== '2d') return;
+    const now = Date.now();
+    if (now - lastFollowPanAtRef.current < 850) return;
+
+    let coords: LatLngPoint | null = null;
+    if (followingVehicleKey.startsWith('flight:')) {
+      const id = followingVehicleKey.slice('flight:'.length);
+      const flight = animatedFlights.find((f) => f.id === id);
+      if (flight) coords = { lat: flight.lat, lng: flight.lng };
+    } else if (followingVehicleKey.startsWith('train:')) {
+      const id = followingVehicleKey.slice('train:'.length);
+      const train = animatedTrains.find((t) => t.id === id);
+      if (train) coords = { lat: train.lat, lng: train.lng };
+    }
+
+    if (coords) {
+      lastFollowPanAtRef.current = now;
+      moveCamera(coords);
+    }
+  }, [
+    animatedFlights,
+    animatedTrains,
+    followingVehicleKey,
+    moveCamera,
+    viewMode,
+  ]);
 
   // Route state
   const [routeOrigin, setRouteOrigin] = useState<RouteEndpoint | null>(null);
@@ -250,6 +354,10 @@ function LocationWorkspace() {
   const [routeOptions, setRouteOptions] = useState<RouteOptions>({
     avoidTolls: false,
     avoidHighways: false,
+    transitScheduleMode: 'now',
+    transitDateTime: '',
+    transitPreferenceMode: 'DEFAULT',
+    transitAllowedModes: [],
   });
   const [selectedRouteIndex, setSelectedRouteIndex] = useState(0);
   const [pickingEndpoint, setPickingEndpoint] = useState<
@@ -284,6 +392,7 @@ function LocationWorkspace() {
 
   const handleSearchSelect = useCallback(
     (place: PlaceSummary, viewport?: google.maps.LatLngBounds | null) => {
+      setFollowingVehicleKey(null);
       setNearbyOverrideCenter(null);
       void loadPlaceDetails(place);
       setActiveTab('explorer');
@@ -320,6 +429,7 @@ function LocationWorkspace() {
       setNearbyOverrideCenter(null);
       setSelectedAlertId(null);
       setSelectedVehicleKey(null);
+      setFollowingVehicleKey(null);
       if (placeId) {
         void loadPlaceById(placeId, coords);
         setActiveTab('explorer');
@@ -340,6 +450,7 @@ function LocationWorkspace() {
   const handleSelectAlert = useCallback(
     (alert: RoadAlertItem) => {
       setSelectedVehicleKey(null);
+      setFollowingVehicleKey(null);
       setSelectedAlertId(alert.id);
       setActiveTab('alerts');
       setMobileSheetOpen(true);
@@ -352,9 +463,10 @@ function LocationWorkspace() {
   const handleSelectFlight = useCallback(
     (flight: FlightRadarItem) => {
       setSelectedAlertId(null);
+      setFollowingVehicleKey(null);
       setSelectedVehicleKey(`flight:${flight.id}`);
       setRadarOverlayOn(true);
-      moveCamera({ lat: flight.lat, lng: flight.lng }, 11);
+      moveCamera({ lat: flight.lat, lng: flight.lng }, 10);
     },
     [moveCamera]
   );
@@ -362,9 +474,10 @@ function LocationWorkspace() {
   const handleSelectTrain = useCallback(
     (train: TrainRadarItem) => {
       setSelectedAlertId(null);
+      setFollowingVehicleKey(null);
       setSelectedVehicleKey(`train:${train.id}`);
       setRadarOverlayOn(true);
-      moveCamera({ lat: train.lat, lng: train.lng }, 13);
+      moveCamera({ lat: train.lat, lng: train.lng }, 11);
     },
     [moveCamera]
   );
@@ -372,6 +485,7 @@ function LocationWorkspace() {
   const handleSelectCamera = useCallback(
     (camera: RoadCameraItem) => {
       setSelectedAlertId(null);
+      setFollowingVehicleKey(null);
       setSelectedVehicleKey(`cam:${camera.id}`);
       setRadarOverlayOn(true);
       moveCamera({ lat: camera.lat, lng: camera.lng }, 14);
@@ -379,24 +493,184 @@ function LocationWorkspace() {
     [moveCamera]
   );
 
+  const handleToggleFollowVehicle = useCallback(
+    (vehicleKey: string) => {
+      setSelectedAlertId(null);
+      setRadarOverlayOn(true);
+      setSelectedVehicleKey(vehicleKey);
+
+      setFollowingVehicleKey((prev) => {
+        if (prev === vehicleKey) return null;
+
+        if (vehicleKey.startsWith('flight:')) {
+          const id = vehicleKey.slice('flight:'.length);
+          const flight = animatedFlights.find((f) => f.id === id);
+          if (flight) {
+            lastFollowPanAtRef.current = Date.now();
+            moveCamera({ lat: flight.lat, lng: flight.lng }, 10);
+          }
+        } else if (vehicleKey.startsWith('train:')) {
+          const id = vehicleKey.slice('train:'.length);
+          const train = animatedTrains.find((t) => t.id === id);
+          if (train) {
+            lastFollowPanAtRef.current = Date.now();
+            moveCamera({ lat: train.lat, lng: train.lng }, 12);
+          }
+        }
+        return vehicleKey;
+      });
+    },
+    [animatedFlights, animatedTrains, moveCamera]
+  );
+
+  const handleStopFollow = useCallback(() => {
+    setFollowingVehicleKey(null);
+  }, []);
+
+  const handleZoomToFlight2D = useCallback(
+    (flight: FlightRadarItem) => {
+      setViewMode('2d');
+      setSelectedAlertId(null);
+      setFollowingVehicleKey(null);
+      setFollowUser(false);
+      setSelectedVehicleKey(`flight:${flight.id}`);
+      setRadarOverlayOn(true);
+      moveCamera({ lat: flight.lat, lng: flight.lng }, 15);
+    },
+    [moveCamera, setFollowUser]
+  );
+
+  const handleFitFlightRoute = useCallback(
+    (details: FlightRouteDetails) => {
+      if (
+        !details.origin ||
+        !details.destination ||
+        typeof google === 'undefined'
+      ) {
+        return;
+      }
+      setViewMode('2d');
+      setFollowingVehicleKey(null);
+      setFollowUser(false);
+      const bounds = new google.maps.LatLngBounds();
+      bounds.extend({ lat: details.origin.lat, lng: details.origin.lng });
+      bounds.extend({
+        lat: details.destination.lat,
+        lng: details.destination.lng,
+      });
+      if (activeSelectedFlight && activeSelectedFlight.id === details.id) {
+        bounds.extend({
+          lat: activeSelectedFlight.lat,
+          lng: activeSelectedFlight.lng,
+        });
+      }
+      moveCamera(
+        { lat: details.origin.lat, lng: details.origin.lng },
+        undefined,
+        bounds
+      );
+    },
+    [activeSelectedFlight, moveCamera, setFollowUser]
+  );
+
   const handleJumpToCameraRegion = useCallback(
     (region: CameraRegionPreset) => {
       const target = { lat: region.lat, lng: region.lng };
       setSelectedAlertId(null);
-      setSelectedVehicleKey(null);
+      setFollowingVehicleKey(null);
       setNearbyOverrideCenter(target);
       setRadarMode('cameras');
       setRadarOverlayOn(true);
-      moveCamera(target, 11);
+      moveCamera(target, 12);
+      const nearestTransport = allTransportCameras.find(
+        (c) => haversineDistanceMeters(target, { lat: c.lat, lng: c.lng }) < 30_000
+      );
+      setSelectedVehicleKey(nearestTransport ? `cam:${nearestTransport.id}` : null);
     },
-    [moveCamera]
+    [allTransportCameras, moveCamera]
+  );
+
+  const handleOpenAirportCameraForFlight = useCallback(
+    (flight: FlightRadarItem, details: FlightRouteDetails | null) => {
+      const airportCams = allTransportCameras.filter(
+        (c) => c.cameraType === 'airport'
+      );
+      if (airportCams.length === 0) {
+        setRadarMode('cameras');
+        setRadarOverlayOn(true);
+        setActiveTab('radar');
+        setMobileSheetOpen(true);
+        return;
+      }
+
+      const targetCodes = [
+        details?.origin?.iataCode,
+        details?.destination?.iataCode,
+      ]
+        .filter((v): v is string => Boolean(v))
+        .map((v) => v.toUpperCase());
+
+      let matched: RoadCameraItem | undefined;
+      if (targetCodes.length > 0) {
+        matched =
+          airportCams.find(
+            (c) =>
+              c.airportCode &&
+              targetCodes.includes(c.airportCode.toUpperCase()) &&
+              Boolean(c.embedUrl)
+          ) ??
+          airportCams.find(
+            (c) =>
+              c.airportCode && targetCodes.includes(c.airportCode.toUpperCase())
+          );
+      }
+
+      if (!matched) {
+        const sorted = [...airportCams].sort((a, b) => {
+          const da = haversineDistanceMeters(flight, a);
+          const db = haversineDistanceMeters(flight, b);
+          return da - db;
+        });
+        matched = sorted.find((c) => Boolean(c.embedUrl)) ?? sorted[0];
+      }
+
+      if (matched) {
+        setTheaterCamera(matched);
+      }
+    },
+    [allTransportCameras]
+  );
+
+  const handleOpenTrainCamera = useCallback(
+    (train: TrainRadarItem) => {
+      const trainCams = allTransportCameras.filter(
+        (c) => c.cameraType === 'train'
+      );
+      if (trainCams.length === 0) {
+        setRadarMode('cameras');
+        setRadarOverlayOn(true);
+        setActiveTab('radar');
+        setMobileSheetOpen(true);
+        return;
+      }
+
+      const sorted = [...trainCams].sort(
+        (a, b) =>
+          haversineDistanceMeters(train, a) - haversineDistanceMeters(train, b)
+      );
+      setTheaterCamera(sorted[0]);
+    },
+    [allTransportCameras]
   );
 
   const handleToggleRadar = useCallback(() => {
     setRadarOverlayOn((prev) => {
       const next = !prev;
-      if (!next && activeTab === 'radar') {
-        setActiveTab('explorer');
+      if (!next) {
+        setFollowingVehicleKey(null);
+        if (activeTab === 'radar') {
+          setActiveTab('explorer');
+        }
       }
       return next;
     });
@@ -404,6 +678,7 @@ function LocationWorkspace() {
 
   const handleSelectPlaceFromList = useCallback(
     (place: PlaceSummary) => {
+      setFollowingVehicleKey(null);
       void loadPlaceDetails(place);
       moveCamera(place.location, 16);
       setActiveTab('explorer');
@@ -414,6 +689,7 @@ function LocationWorkspace() {
 
   const handleRouteTo = useCallback(
     (label: string, coords: LatLngPoint) => {
+      setFollowingVehicleKey(null);
       if (!routeOrigin && geoLocation) {
         setRouteOrigin({
           label: 'Ma position GPS',
@@ -437,6 +713,7 @@ function LocationWorkspace() {
 
   const handleExploreNearbyAt = useCallback(
     (coords: LatLngPoint) => {
+      setFollowingVehicleKey(null);
       setNearbyOverrideCenter(coords);
       setActiveTab('nearby');
       setMobileSheetOpen(true);
@@ -447,6 +724,7 @@ function LocationWorkspace() {
 
   const handleSelectSaved = useCallback(
     (item: SavedLocation) => {
+      setFollowingVehicleKey(null);
       setNearbyOverrideCenter(null);
       const coords = { lat: item.lat, lng: item.lng };
       if (item.placeId) {
@@ -482,13 +760,46 @@ function LocationWorkspace() {
       return;
     }
     setRouteOrigin({
-      label: 'Ma position GPS',
+      label: userAddress || 'Ma position GPS',
       location: data.coords,
       coords: data.coords,
     });
     setSelectedRouteIndex(0);
     setFocusedStep(null);
-  }, [geoLocation, locateOnce]);
+  }, [geoLocation, locateOnce, userAddress]);
+
+  const handleRouteFromGps = useCallback(async () => {
+    const data = geoLocation ? geoLocation : await locateOnce();
+    if (!data) {
+      setActiveTab('explorer');
+      setMobileSheetOpen(true);
+      return;
+    }
+    setFollowingVehicleKey(null);
+    setRouteOrigin({
+      label: userAddress || 'Ma position GPS',
+      location: data.coords,
+      coords: data.coords,
+    });
+    setSelectedRouteIndex(0);
+    setFocusedStep(null);
+    setActiveTab('route');
+    setMobileSheetOpen(true);
+  }, [geoLocation, locateOnce, userAddress]);
+
+  const handleExploreTransitNearby = useCallback(() => {
+    setFollowingVehicleKey(null);
+    setNearbyCategory('transit_station');
+    if (geoLocation) {
+      setNearbyOverrideCenter(geoLocation.coords);
+      moveCamera(geoLocation.coords, 15);
+    } else {
+      setNearbyOverrideCenter(null);
+    }
+    setTransitOverlayOn(true);
+    setActiveTab('nearby');
+    setMobileSheetOpen(true);
+  }, [geoLocation, moveCamera]);
 
   const handleClearRoute = useCallback(() => {
     setRouteOrigin(null);
@@ -500,10 +811,15 @@ function LocationWorkspace() {
   }, []);
 
   const handleFocusStep = useCallback(
-    (step: RouteStepSummary, index: number) => {
-      if (!step.startLocation) return;
-      setFocusedStep({ index, location: step.startLocation });
-      moveCamera(step.startLocation, 17);
+    (
+      step: RouteStepSummary,
+      index: number,
+      customLoc?: LatLngPoint | null
+    ) => {
+      const target = customLoc ?? step.startLocation;
+      if (!target) return;
+      setFocusedStep({ index, location: target });
+      moveCamera(target, 17);
     },
     [moveCamera]
   );
@@ -516,11 +832,25 @@ function LocationWorkspace() {
   const routeActive = Boolean(
     activeTab === 'route' && routeOrigin && routeDestination
   );
+  const effectiveTransitLayer =
+    transitOverlayOn || (activeTab === 'route' && travelMode === 'TRANSIT');
+
+  const routeModeComparison = useRouteModeComparison(
+    routeOrigin?.location ?? null,
+    routeDestination?.location ?? null,
+    travelMode,
+    routeOptions,
+    routeState.summary,
+    routeState.isLoading,
+    routeState.error,
+    viewMode === '2d',
+    routeActive
+  );
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Top Bar Contract: strictly 3 zones separated by gap-8 */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-4 lg:px-6 z-20">
+      <header className="z-20 flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900 lg:px-6">
         {/* Zone 1: Single wordmark */}
         <a
           href="/"
@@ -528,15 +858,15 @@ function LocationWorkspace() {
             e.preventDefault();
             setActiveTab('explorer');
           }}
-          className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+          className="shrink-0 whitespace-nowrap text-lg font-bold tracking-tight text-slate-900 dark:text-white"
         >
           Repère
         </a>
 
-        {/* Zone 2: 4 concise single-line nav links */}
+        {/* Zone 2: Concise single-line nav links */}
         <nav
           aria-label="Navigation principale"
-          className="hidden md:flex items-center gap-6 text-sm font-medium"
+          className="hidden items-center gap-6 text-sm font-medium md:flex"
         >
           {NAV_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
@@ -545,17 +875,17 @@ function LocationWorkspace() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative py-1 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded ${
+                className={`relative shrink-0 whitespace-nowrap rounded py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                   isActive
-                    ? 'text-blue-700 font-semibold'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'font-semibold text-blue-700 dark:text-blue-400'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                 }`}
               >
                 {tab.label}
                 {isActive && (
                   <span
                     aria-hidden="true"
-                    className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-blue-700"
+                    className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-blue-700 dark:bg-blue-400"
                   />
                 )}
               </button>
@@ -564,12 +894,12 @@ function LocationWorkspace() {
         </nav>
 
         {/* Zone 3: 1 primary action */}
-        <div className="flex items-center shrink-0">
+        <div className="flex shrink-0 items-center">
           <button
             type="button"
             onClick={() => void handleLocateButton()}
             disabled={geoStatus === 'locating'}
-            className="flex h-9 items-center gap-2 rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+            className="flex h-9 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-blue-700 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:opacity-60 dark:ring-offset-slate-900"
           >
             {geoStatus === 'locating' ? (
               <Compass className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -586,29 +916,29 @@ function LocationWorkspace() {
       {/* Main Split Workspace */}
       <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:w-[400px] xl:w-[420px] shrink-0 flex-col border-r border-slate-200 bg-white">
+        <aside className="hidden shrink-0 flex-col border-r border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 lg:flex lg:w-[400px] xl:w-[420px]">
           <div className="flex-1 overflow-y-auto p-5">
             {activeTab === 'explorer' && (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+                <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
                   <button
                     type="button"
                     onClick={() => setExplorerSubTab('explore')}
-                    className={`h-8 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`h-8 whitespace-nowrap rounded-md text-xs font-medium transition-colors ${
                       explorerSubTab === 'explore'
-                        ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white font-semibold text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                     }`}
                   >
-                    Position & Recherche
+                    Position &amp; Recherche
                   </button>
                   <button
                     type="button"
                     onClick={() => setExplorerSubTab('saved')}
-                    className={`h-8 rounded-md text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
+                    className={`h-8 whitespace-nowrap rounded-md text-xs font-medium transition-colors tabular-nums ${
                       explorerSubTab === 'saved'
-                        ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white font-semibold text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                     }`}
                   >
                     Enregistrés ({savedLocations.length})
@@ -621,8 +951,12 @@ function LocationWorkspace() {
                     geoStatus={geoStatus}
                     geoError={geoError}
                     isWatching={isWatching}
+                    userAddress={userAddress}
+                    isResolvingUserAddress={isResolvingUserAddress}
                     onLocateOnce={() => void handleLocateButton()}
                     onToggleWatch={toggleWatch}
+                    onRouteFromGps={() => void handleRouteFromGps()}
+                    onExploreTransitNearby={handleExploreTransitNearby}
                     activeCenter={activeReferencePoint}
                     selectedPlace={selectedPlace}
                     isLoadingDetails={isLoadingDetails}
@@ -650,23 +984,33 @@ function LocationWorkspace() {
 
             {activeTab === 'radar' && (
               <RadarPanel
-                center={activeReferencePoint}
+                center={effectiveRadarCenter}
                 mode={radarMode}
                 radiusKm={radarRadiusKm}
-                flights={radarFlights}
-                trains={radarTrains}
+                effectiveRadiusKm={effectiveRadarRadiusKm}
+                flights={animatedFlights}
+                trains={animatedTrains}
                 cameras={radarCameras}
                 cameraRegions={cameraRegions}
                 isLoading={isLoadingRadar}
                 error={radarError}
                 lastUpdatedAt={radarUpdatedAt}
                 selectedVehicleKey={selectedVehicleKey}
+                followingVehicleKey={followingVehicleKey}
+                selectedFlightDetails={selectedFlightDetails}
+                isLoadingFlightDetails={isLoadingFlightDetails}
                 onModeChange={setRadarMode}
                 onRadiusChange={setRadarRadiusKm}
                 onRefresh={refreshRadar}
                 onSelectFlight={handleSelectFlight}
                 onSelectTrain={handleSelectTrain}
                 onSelectCamera={handleSelectCamera}
+                onToggleFollowVehicle={handleToggleFollowVehicle}
+                onZoomToFlight2D={handleZoomToFlight2D}
+                onFitFlightRoute={handleFitFlightRoute}
+                onExpandCamera={setTheaterCamera}
+                onOpenAirportCameraForFlight={handleOpenAirportCameraForFlight}
+                onOpenTrainCamera={handleOpenTrainCamera}
                 onJumpToRegion={handleJumpToCameraRegion}
               />
             )}
@@ -724,6 +1068,7 @@ function LocationWorkspace() {
                 userGps={geoLocation?.coords ?? null}
                 biasCenter={activeReferencePoint}
                 routeSummary={routeState.summary}
+                modeComparison={routeModeComparison}
                 isLoading={routeState.isLoading}
                 error={routeState.error}
                 onOriginChange={(ep) => {
@@ -759,6 +1104,33 @@ function LocationWorkspace() {
               />
             )}
           </div>
+
+          {/* Sidebar Footer: Global Theme Switcher */}
+          <div className="flex shrink-0 items-center justify-between border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Apparence
+            </span>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={
+                isDark ? 'Passer en mode clair' : 'Passer en mode sombre'
+              }
+              className="flex h-8 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              {isDark ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                  <span>Mode clair</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 text-slate-600" aria-hidden="true" />
+                  <span>Mode sombre</span>
+                </>
+              )}
+            </button>
+          </div>
         </aside>
 
         {/* Map Canvas Viewport */}
@@ -774,15 +1146,30 @@ function LocationWorkspace() {
               flights={visibleRadarFlights}
               trains={visibleRadarTrains}
               cameras={visibleRadarCameras}
+              flightTrails={flightTrails}
+              selectedVehicleKey={selectedVehicleKey}
+              followingVehicleKey={followingVehicleKey}
+              selectedFlightDetails={selectedFlightDetails}
               routeOrigin={routeActive ? routeOrigin?.coords ?? null : null}
               routeDestination={
                 routeActive ? routeDestination?.coords ?? null : null
               }
               routePath={routeActive ? routeState.summary?.pathPoints ?? [] : []}
+              transitStopPins={
+                routeActive ? routeState.summary?.transitStopPins ?? [] : []
+              }
               radarEnabled={radarEnabled}
               isWatchingGps={isWatching}
               onToggleRadar={handleToggleRadar}
               onMapClick={handleMapClick}
+              onSelectFlight={handleSelectFlight}
+              onSelectTrain={handleSelectTrain}
+              onSelectCamera={(cam) => {
+                handleSelectCamera(cam);
+                setTheaterCamera(cam);
+              }}
+              onStopFollow={handleStopFollow}
+              onViewportChange={setMapViewport}
               onSwitchTo2D={() => setViewMode('2d')}
               onLocateUser={() => void handleLocateButton()}
               isLocating={geoStatus === 'locating'}
@@ -793,7 +1180,14 @@ function LocationWorkspace() {
               userLocation={geoLocation?.coords ?? null}
               userAccuracy={geoLocation?.accuracy ?? 30}
               userHeading={geoLocation?.heading ?? null}
+              userSpeedKmh={
+                geoLocation?.speed != null
+                  ? Math.round(geoLocation.speed * 3.6)
+                  : null
+              }
+              userAddress={userAddress}
               isWatchingGps={isWatching}
+              followUserGps={followUser}
               inspectedPoint={inspectedPoint?.coords ?? null}
               inspectedTitle={inspectedPoint?.title}
               selectedPlace={selectedPlace}
@@ -803,7 +1197,11 @@ function LocationWorkspace() {
               flights={visibleRadarFlights}
               trains={visibleRadarTrains}
               cameras={visibleRadarCameras}
+              flightTrails={flightTrails}
               selectedVehicleKey={selectedVehicleKey}
+              followingVehicleKey={followingVehicleKey}
+              selectedFlightDetails={selectedFlightDetails}
+              isLoadingFlightDetails={isLoadingFlightDetails}
               savedLocations={savedLocations}
               showSavedOnMap={
                 activeTab === 'explorer' && explorerSubTab === 'saved'
@@ -812,16 +1210,19 @@ function LocationWorkspace() {
               routeDestination={
                 routeActive ? routeDestination?.coords ?? null : null
               }
+              transitStopPins={
+                routeActive ? routeState.summary?.transitStopPins ?? [] : []
+              }
               focusedStepLocation={routeActive ? focusedStep?.location ?? null : null}
               pickingEndpoint={activeTab === 'route' ? pickingEndpoint : null}
               cameraTarget={cameraTarget}
               mapLayer={mapLayer}
-              isDarkMap={isDarkMap}
               showTraffic={showTraffic}
+              showTransitLayer={effectiveTransitLayer}
               radarEnabled={radarEnabled}
               onMapLayerChange={setMapLayer}
-              onToggleDarkMap={() => setIsDarkMap((d) => !d)}
               onToggleTraffic={() => setShowTraffic((t) => !t)}
+              onToggleTransitLayer={() => setTransitOverlayOn((t) => !t)}
               onToggleRadar={handleToggleRadar}
               onSwitchTo3D={() => setViewMode('3d')}
               onMapClick={handleMapClick}
@@ -831,6 +1232,17 @@ function LocationWorkspace() {
               onSelectTrain={handleSelectTrain}
               onSelectCamera={handleSelectCamera}
               onSelectSavedLocation={handleSelectSaved}
+              onToggleFollowVehicle={handleToggleFollowVehicle}
+              onZoomToFlight2D={handleZoomToFlight2D}
+              onFitFlightRoute={handleFitFlightRoute}
+              onExpandCamera={setTheaterCamera}
+              onOpenAirportCameraForFlight={handleOpenAirportCameraForFlight}
+              onOpenTrainCamera={handleOpenTrainCamera}
+              onStopFollow={handleStopFollow}
+              onPauseGpsFollow={() => setFollowUser(false)}
+              onRouteFromGps={() => void handleRouteFromGps()}
+              onExploreTransitNearby={handleExploreTransitNearby}
+              onViewportChange={setMapViewport}
               onLocateUser={() => void handleLocateButton()}
               isLocating={geoStatus === 'locating'}
             >
@@ -855,9 +1267,12 @@ function LocationWorkspace() {
               <button
                 type="button"
                 onClick={() => setMobileSheetOpen(true)}
-                className="absolute bottom-5 left-4 z-20 flex h-11 items-center gap-2 rounded-lg border border-slate-200 bg-white/95 px-4 text-xs font-semibold text-slate-900 shadow-md backdrop-blur-sm"
+                className="absolute bottom-5 left-4 z-20 flex h-11 items-center gap-2 rounded-lg border border-slate-200 bg-white/95 px-4 text-xs font-semibold text-slate-900 shadow-md backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-100"
               >
-                <ChevronUp className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                <ChevronUp
+                  className="h-4 w-4 text-blue-700 dark:text-blue-400"
+                  aria-hidden="true"
+                />
                 <span>
                   {NAV_TABS.find((t) => t.id === activeTab)?.label ?? 'Menu'}
                 </span>
@@ -865,8 +1280,8 @@ function LocationWorkspace() {
             )}
 
             {mobileSheetOpen && (
-              <div className="absolute inset-x-0 bottom-0 z-20 flex max-h-[62vh] flex-col rounded-t-2xl border-t border-slate-200 bg-white shadow-xl">
-                <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2">
+              <div className="absolute inset-x-0 bottom-0 z-20 flex max-h-[62vh] flex-col rounded-t-2xl border-t border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 dark:border-slate-800">
                   <div className="flex items-center gap-1 overflow-x-auto">
                     {NAV_TABS.map((tab) => {
                       const active = activeTab === tab.id;
@@ -875,10 +1290,10 @@ function LocationWorkspace() {
                           key={tab.id}
                           type="button"
                           onClick={() => setActiveTab(tab.id)}
-                          className={`h-8 rounded-md px-2.5 text-xs font-medium whitespace-nowrap shrink-0 ${
+                          className={`h-8 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium ${
                             active
-                              ? 'bg-blue-50 text-blue-700 font-semibold'
-                              : 'text-slate-600'
+                              ? 'bg-blue-50 font-semibold text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                              : 'text-slate-600 dark:text-slate-300'
                           }`}
                         >
                           {tab.label}
@@ -886,38 +1301,54 @@ function LocationWorkspace() {
                       );
                     })}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setMobileSheetOpen(false)}
-                    aria-label="Réduire le panneau"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100"
-                  >
-                    <ChevronDown className="h-4 w-4" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={toggleTheme}
+                      aria-label={
+                        isDark ? 'Passer en mode clair' : 'Passer en mode sombre'
+                      }
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      {isDark ? (
+                        <Sun className="h-4 w-4 text-amber-400" />
+                      ) : (
+                        <Moon className="h-4 w-4" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileSheetOpen(false)}
+                      aria-label="Réduire le panneau"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                    >
+                      <ChevronDown className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-4">
                   {activeTab === 'explorer' && (
                     <div className="space-y-4">
-                      <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1">
+                      <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
                         <button
                           type="button"
                           onClick={() => setExplorerSubTab('explore')}
-                          className={`h-8 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                          className={`h-8 whitespace-nowrap rounded-md text-xs font-medium transition-colors ${
                             explorerSubTab === 'explore'
-                              ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                              : 'text-slate-600 hover:text-slate-900'
+                              ? 'bg-white font-semibold text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                           }`}
                         >
-                          Position & Recherche
+                          Position &amp; Recherche
                         </button>
                         <button
                           type="button"
                           onClick={() => setExplorerSubTab('saved')}
-                          className={`h-8 rounded-md text-xs font-medium transition-colors tabular-nums whitespace-nowrap ${
+                          className={`h-8 whitespace-nowrap rounded-md text-xs font-medium transition-colors tabular-nums ${
                             explorerSubTab === 'saved'
-                              ? 'bg-white text-slate-900 shadow-sm font-semibold'
-                              : 'text-slate-600 hover:text-slate-900'
+                              ? 'bg-white font-semibold text-slate-900 shadow-sm dark:bg-slate-700 dark:text-white'
+                              : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                           }`}
                         >
                           Enregistrés ({savedLocations.length})
@@ -930,8 +1361,12 @@ function LocationWorkspace() {
                           geoStatus={geoStatus}
                           geoError={geoError}
                           isWatching={isWatching}
+                          userAddress={userAddress}
+                          isResolvingUserAddress={isResolvingUserAddress}
                           onLocateOnce={() => void handleLocateButton()}
                           onToggleWatch={toggleWatch}
+                          onRouteFromGps={() => void handleRouteFromGps()}
+                          onExploreTransitNearby={handleExploreTransitNearby}
                           activeCenter={activeReferencePoint}
                           selectedPlace={selectedPlace}
                           isLoadingDetails={isLoadingDetails}
@@ -959,23 +1394,33 @@ function LocationWorkspace() {
 
                   {activeTab === 'radar' && (
                     <RadarPanel
-                      center={activeReferencePoint}
+                      center={effectiveRadarCenter}
                       mode={radarMode}
                       radiusKm={radarRadiusKm}
-                      flights={radarFlights}
-                      trains={radarTrains}
+                      effectiveRadiusKm={effectiveRadarRadiusKm}
+                      flights={animatedFlights}
+                      trains={animatedTrains}
                       cameras={radarCameras}
                       cameraRegions={cameraRegions}
                       isLoading={isLoadingRadar}
                       error={radarError}
                       lastUpdatedAt={radarUpdatedAt}
                       selectedVehicleKey={selectedVehicleKey}
+                      followingVehicleKey={followingVehicleKey}
+                      selectedFlightDetails={selectedFlightDetails}
+                      isLoadingFlightDetails={isLoadingFlightDetails}
                       onModeChange={setRadarMode}
                       onRadiusChange={setRadarRadiusKm}
                       onRefresh={refreshRadar}
                       onSelectFlight={handleSelectFlight}
                       onSelectTrain={handleSelectTrain}
                       onSelectCamera={handleSelectCamera}
+                      onToggleFollowVehicle={handleToggleFollowVehicle}
+                      onZoomToFlight2D={handleZoomToFlight2D}
+                      onFitFlightRoute={handleFitFlightRoute}
+                      onExpandCamera={setTheaterCamera}
+                      onOpenAirportCameraForFlight={handleOpenAirportCameraForFlight}
+                      onOpenTrainCamera={handleOpenTrainCamera}
                       onJumpToRegion={handleJumpToCameraRegion}
                     />
                   )}
@@ -1033,6 +1478,7 @@ function LocationWorkspace() {
                       userGps={geoLocation?.coords ?? null}
                       biasCenter={activeReferencePoint}
                       routeSummary={routeState.summary}
+                      modeComparison={routeModeComparison}
                       isLoading={routeState.isLoading}
                       error={routeState.error}
                       onOriginChange={(ep) => {
@@ -1075,6 +1521,21 @@ function LocationWorkspace() {
           </div>
         </main>
       </div>
+
+      <CameraTheaterModal
+        camera={theaterCamera}
+        allTransportCameras={allTransportCameras}
+        onClose={() => setTheaterCamera(null)}
+        onSelectCamera={(cam) => {
+          setTheaterCamera(cam);
+          setSelectedVehicleKey(`cam:${cam.id}`);
+        }}
+        onCenterOnMap={(cam) => {
+          setRadarMode('cameras');
+          setRadarOverlayOn(true);
+          handleSelectCamera(cam);
+        }}
+      />
     </div>
   );
 }
@@ -1089,49 +1550,54 @@ export default function App() {
   }, []);
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-white text-slate-900">
-      {quotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
-      {MAPS_API_KEY ? (
-        <ErrorBoundary>
-          <APIProvider
-            apiKey={MAPS_API_KEY}
-            libraries={['places', 'marker', 'routes', 'maps3d']}
-            language="fr"
-            region="FR"
-          >
-            <LocationWorkspace />
-          </APIProvider>
-        </ErrorBoundary>
-      ) : (
-        <div className="flex flex-1 items-center justify-center p-6 text-center">
-          <div className="max-w-md space-y-2">
-            <h1 className="text-lg font-semibold text-slate-900">
-              Clé Google Maps Platform requise
-            </h1>
-            <p className="text-sm text-slate-600">
-              Veuillez configurer la variable d’environnement{' '}
-              <code className="font-mono text-xs">VITE_GOOGLE_MAPS_API_KEY</code>{' '}
-              pour activer la carte interactive et les services de localisation.
-            </p>
+    <ThemeProvider>
+      <div className="flex h-screen w-full flex-col overflow-hidden bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        {quotaExceeded && (
+          <div className="sticky top-0 z-50 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-center text-xs text-amber-900 shadow-sm dark:border-amber-900/60 dark:bg-amber-950/80 dark:text-amber-200 md:text-sm">
+            <span>
+              Google Maps Platform quota reached. If you are the app owner, visit{' '}
+              <a
+                href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold text-amber-950 underline hover:text-amber-800 dark:text-amber-100"
+              >
+                maps developer site
+              </a>{' '}
+              for instructions to update your account.
+            </span>
           </div>
-        </div>
-      )}
-    </div>
+        )}
+
+        {MAPS_API_KEY ? (
+          <ErrorBoundary>
+            <APIProvider
+              apiKey={MAPS_API_KEY}
+              libraries={['places', 'marker', 'routes', 'maps3d', 'geocoding']}
+              language="fr"
+              region="FR"
+            >
+              <LocationWorkspace />
+            </APIProvider>
+          </ErrorBoundary>
+        ) : (
+          <div className="flex flex-1 items-center justify-center p-6 text-center">
+            <div className="max-w-md space-y-2">
+              <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
+                Clé Google Maps Platform requise
+              </h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Veuillez configurer la variable d’environnement{' '}
+                <code className="font-mono text-xs">
+                  VITE_GOOGLE_MAPS_API_KEY
+                </code>{' '}
+                pour activer la carte interactive et les services de
+                localisation.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </ThemeProvider>
   );
 }

@@ -6,12 +6,14 @@ interface AccuracyCircleProps {
   center: LatLngPoint | null;
   radiusMeters: number;
   visible: boolean;
+  isDark?: boolean;
 }
 
 export function AccuracyCircle({
   center,
   radiusMeters,
   visible,
+  isDark = false,
 }: AccuracyCircleProps) {
   const map = useMap();
   const mapsLib = useMapsLibrary('maps');
@@ -30,19 +32,21 @@ export function AccuracyCircle({
 
     if (!circleRef.current) {
       circleRef.current = new mapsLib.Circle({
-        strokeColor: '#2563eb',
-        strokeOpacity: 0.45,
-        strokeWeight: 1.5,
-        fillColor: '#3b82f6',
-        fillOpacity: 0.12,
         clickable: false,
       });
     }
 
+    circleRef.current.setOptions({
+      strokeColor: isDark ? '#60a5fa' : '#2563eb',
+      strokeOpacity: isDark ? 0.55 : 0.45,
+      strokeWeight: 1.5,
+      fillColor: isDark ? '#3b82f6' : '#3b82f6',
+      fillOpacity: isDark ? 0.18 : 0.12,
+    });
     circleRef.current.setCenter({ lat, lng });
     circleRef.current.setRadius(Math.min(Math.max(radiusMeters, 15), 10000));
     circleRef.current.setMap(map);
-  }, [map, mapsLib, visible, lat, lng, radiusMeters]);
+  }, [map, mapsLib, visible, lat, lng, radiusMeters, isDark]);
 
   useEffect(() => {
     return () => {
